@@ -4,6 +4,13 @@ Append-only log. Newest at top. Don't re-litigate settled decisions — if you w
 
 ---
 
+## 2026-12-21 — Area marquee sometimes needed several presses before it would drag
+
+- **Symptom** (Keith): after choosing Area, the first press or two sometimes did not pull out a marquee.
+- **Root cause:** there is one marquee overlay per display and only one window can be key. Each overlay asks for focus as it loads, so which one ends up key depends on load order. The overlays were created without `acceptFirstMouse`, so a press on an overlay that is not key was spent making it key and never reached the page (the fault found on the bubble's Stop button, 2026-07-28).
+- **Fix:** the marquee overlays are created with `acceptFirstMouse: true`, so the first press starts the drag on any display.
+- **Not verified:** not tried with a real mouse in this session. If it still happens on the display that is already key, the cause is something else.
+
 ## 2026-12-21 — Display picker closed by itself: the picker read clicks from a counter that runs up to half a second late
 
 - **Symptom** (Keith): clicking the Display tile, the picker lit up and went away at once; it took two or three clicks before a display could be picked.

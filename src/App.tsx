@@ -564,6 +564,10 @@ async function openMarqueeOverlays(
       visibleOnAllWorkspaces: true,
       shadow: false,
       focus: i === 0,
+      // Only one overlay can be key. Without this, a press on any other
+      // display's overlay is spent making it key and no drag starts (the
+      // same first-click swallow as the bubble, DECISIONS 2026-07-28).
+      acceptFirstMouse: true,
     });
 
     void (async () => {
