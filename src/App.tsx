@@ -665,9 +665,9 @@ async function runPickerOverlays<T, D extends DisplayShape>(
     window.addEventListener("keydown", onKey);
     unlistens.push(await listen<T>(`${kind}-selected`, (e) => finish(e.payload)));
     unlistens.push(await listen(`${kind}-cancelled`, () => finish(null)));
-    // Each overlay says when it is listening; restarting the poller (it is
-    // idempotent) re-sends the current cursor position, so the display or
-    // window under the mouse lights up before the mouse moves.
+    // Each overlay says when it is listening; calling start again makes the
+    // running poller re-send the cursor position, so the display or window
+    // under the mouse lights up before the mouse moves.
     unlistens.push(
       await listen("picker-overlay-ready", () => {
         if (!finished) void invoke("picker_cursor_start");

@@ -41,8 +41,8 @@ export function hitsElement(el: Element | null, x: number, y: number): boolean {
 // Wires an overlay to the poller. `onMove` gets the local point, or null when
 // the cursor is on another display; `onClick` fires only on the overlay whose
 // display holds the click. Esc (when this overlay happens to be key) cancels.
-// Emits `picker-overlay-ready` once listening, so the launcher can restart
-// the poller and the current cursor position reaches every overlay.
+// Emits `picker-overlay-ready` once listening, so the launcher can have the
+// poller re-send the current cursor position to every overlay.
 export function usePickerPointer(
   kind: string,
   d: PickerDisplay,
