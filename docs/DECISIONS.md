@@ -9,14 +9,14 @@ Append-only log. Newest at top. Don't re-litigate settled decisions — if you w
 - **Symptom** (Keith): after choosing Area, the first press or two sometimes did not pull out a marquee.
 - **Root cause:** there is one marquee overlay per display and only one window can be key. Each overlay asks for focus as it loads, so which one ends up key depends on load order. The overlays were created without `acceptFirstMouse`, so a press on an overlay that is not key was spent making it key and never reached the page (the fault found on the bubble's Stop button, 2026-07-28).
 - **Fix:** the marquee overlays are created with `acceptFirstMouse: true`, so the first press starts the drag on any display.
-- **Not verified:** not tried with a real mouse in this session. If it still happens on the display that is already key, the cause is something else.
+- **Checked by Keith, 2026-12-21, installed build:** the marquee pulls out on the first press.
 
 ## 2026-12-21 — Display picker closed by itself: the picker read clicks from a counter that runs up to half a second late
 
 - **Symptom** (Keith): clicking the Display tile, the picker lit up and went away at once; it took two or three clicks before a display could be picked.
 - **Root cause:** the picker's cursor poller (`macos.rs`) detected clicks from `CGEventSourceCounterForEventType`. macOS refreshes that counter only every 0.5 s (measured 2026-11-15, entry below; the recorder's cursor log was moved off it then, the picker was not). The click on the tile could reach the counter after the poller had started, and the display picker takes any click as "record the display under the mouse", so it picked that display and closed. The window picker hid the same fault: a late click over the Zeigen window is over a window it cannot pick, so it does nothing.
 - **Fix:** a click is now the live left button going from up to down (`CGEventSourceButtonState`), polled every 8 ms. The counter is no longer read. Each overlay's "ready" used to restart the poller thread to re-send the cursor position; it now asks the running thread to re-send, so a press held across that moment is not lost. A pick also registers at once, not up to half a second after the press.
-- **Not verified:** not reproduced or re-tested with real clicks (this session cannot drive the mouse). The cause rests on the 2026-11-15 measurement and on reading the code. A press shorter than 8 ms would be missed; measured presses were 76 to 217 ms, and tap-to-click was not measured.
+- **Checked by Keith, 2026-12-21, installed build:** the picker stays up on the first click and a display can be picked. Still unmeasured: a press shorter than 8 ms would be missed (measured presses were 76 to 217 ms; tap-to-click was not measured).
 
 ## 2026-11-17 — The bubble's moves during a recording are replayed
 
