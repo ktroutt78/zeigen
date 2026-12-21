@@ -95,16 +95,21 @@ pub fn set_window_frame_cg(
 }
 
 // ---------------------------------------------------------------------------
-// WINDOW-PICKER CURSOR POLLER (Slice 1, docs/WINDOW-PICKER-POLLER-PLAN.md)
+// PICKER CURSOR POLLER (docs/WINDOW-PICKER-POLLER-PLAN.md)
 //
 // Drives picker hover/select WITHOUT any key window, so the per-display
 // overlays never fight over key (the key-steal root cause, DECISIONS
 // 2026-07-28). Permission-free: CGEventGetLocation(CGEventCreate(nil)) for the
-// global cursor position and CGEventSourceCounterForEventType deltas for clicks
-// -- the same session-state family CursorTracker uses (NOT a global monitor,
-// which is silently dead on macOS 26 without Input Monitoring). Coordinates are
-// global CG points (top-left origin), matching the display frames the overlays
-// are positioned with; each overlay self-maps global -> local in Slice 2.
+// global cursor position and CGEventSourceButtonState for clicks (NOT a global
+// monitor, which is silently dead on macOS 26 without Input Monitoring).
+// Coordinates are global CG points (top-left origin), matching the display
+// frames the overlays are positioned with; each overlay maps global -> local.
+//
+// A click is the live button going up -> down. Never the event counters
+// (CGEventSourceCounterForEventType): macOS refreshes those only every 0.5s
+// (DECISIONS 2026-11-15), so the click on the Display tile that opened the
+// picker could reach the counter after the poller started and be taken as a
+// pick of the display under the cursor (DECISIONS 2026-12-21).
 // ---------------------------------------------------------------------------
 
 type CFTypeRef = *const std::os::raw::c_void;
@@ -117,15 +122,15 @@ struct CGPointFFI {
     y: f64,
 }
 
-// kCGEventSourceStateCombinedSessionState = 0; kCGEventLeftMouseDown = 1.
+// kCGEventSourceStateCombinedSessionState = 0; kCGMouseButtonLeft = 0.
 const CG_COMBINED_SESSION_STATE: i32 = 0;
-const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+const CG_MOUSE_BUTTON_LEFT: u32 = 0;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventGetLocation(event: CGEventRef) -> CGPointFFI;
-    fn CGEventSourceCounterForEventType(state_id: i32, event_type: u32) -> u32;
+    fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
@@ -133,57 +138,64 @@ extern "C" {
 }
 
 static POLLER_RUN: AtomicBool = AtomicBool::new(false);
+static POLLER_RESEND: AtomicBool = AtomicBool::new(false);
 static POLLER_THREAD: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
 fn poller_slot() -> &'static Mutex<Option<JoinHandle<()>>> {
     POLLER_THREAD.get_or_init(|| Mutex::new(None))
 }
 
+// Starts the poller. Called again while it runs (each overlay does, once it
+// is listening), it only re-sends the cursor position; the thread and its
+// button state carry on, so a press held across the call is not lost.
 #[tauri::command]
 pub fn picker_cursor_start(app: AppHandle) {
-    // Idempotent: stop any prior thread first, so a re-open (or a missed stop)
-    // can never leave two 60 Hz timers running.
-    picker_cursor_stop();
+    let mut slot = poller_slot().lock().unwrap();
+    if slot.is_some() {
+        POLLER_RESEND.store(true, Ordering::SeqCst);
+        return;
+    }
     POLLER_RUN.store(true, Ordering::SeqCst);
-    let handle = std::thread::spawn(move || {
-        let mut last_click =
-            unsafe { CGEventSourceCounterForEventType(CG_COMBINED_SESSION_STATE, CG_EVENT_LEFT_MOUSE_DOWN) };
-        // On-change throttle: a stationary cursor emits nothing. At 60 Hz across
-        // three overlays that would be ~180 no-op messages/sec. Clicks still
-        // emit every time (they are events, not state).
+    *slot = Some(std::thread::spawn(move || {
+        let left_down =
+            || unsafe { CGEventSourceButtonState(CG_COMBINED_SESSION_STATE, CG_MOUSE_BUTTON_LEFT) };
+        let mut was_down = left_down();
+        // On-change throttle: a stationary cursor emits nothing.
         let mut last_pos: Option<(f64, f64)> = None;
         while POLLER_RUN.load(Ordering::SeqCst) {
             let loc = unsafe {
                 let e = CGEventCreate(std::ptr::null_mut());
                 let p = CGEventGetLocation(e);
                 if !e.is_null() {
-                    CFRelease(e as CFTypeRef); // CGEventCreate returns +1; release or leak at 60 Hz
+                    CFRelease(e as CFTypeRef); // CGEventCreate returns +1; release or leak
                 }
                 p
             };
             let pos = (loc.x, loc.y);
+            if POLLER_RESEND.swap(false, Ordering::SeqCst) {
+                last_pos = None;
+            }
             if last_pos != Some(pos) {
                 last_pos = Some(pos);
                 let _ = app.emit("picker-cursor", pos);
             }
 
-            let c = unsafe {
-                CGEventSourceCounterForEventType(CG_COMBINED_SESSION_STATE, CG_EVENT_LEFT_MOUSE_DOWN)
-            };
-            if c != last_click {
-                last_click = c;
+            let down = left_down();
+            if down && !was_down {
                 let _ = app.emit("picker-click", pos);
             }
-            std::thread::sleep(Duration::from_millis(16));
+            was_down = down;
+            // 8 ms: measured presses last 76 to 217 ms, so none slips between ticks.
+            std::thread::sleep(Duration::from_millis(8));
         }
-    });
-    *poller_slot().lock().unwrap() = Some(handle);
+    }));
 }
 
 #[tauri::command]
 pub fn picker_cursor_stop() {
     POLLER_RUN.store(false, Ordering::SeqCst);
-    // take() drops the guard before join(), so start()'s re-lock can't deadlock.
-    if let Some(h) = poller_slot().lock().unwrap().take() {
+    // take() drops the guard before join().
+    let handle = poller_slot().lock().unwrap().take();
+    if let Some(h) = handle {
         let _ = h.join();
     }
 }
